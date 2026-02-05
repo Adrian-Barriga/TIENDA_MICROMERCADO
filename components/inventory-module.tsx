@@ -191,7 +191,7 @@ export function InventoryModule() {
   };
 
   const handleAddNew = () => {
-    // Implementation for adding a new product
+    handleOpenDialog();
   };
 
   return (
