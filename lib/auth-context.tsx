@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
+import { supabase } from "@/lib/supabase";
 
 export type UserRole = "administrador" | "empleado";
 
@@ -21,29 +22,7 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// Mock users for demonstration
-const MOCK_USERS: Record<string, { password: string; user: User }> = {
-  "admin@micromercado.com": {
-    password: "admin123",
-    user: {
-      id: "1",
-      name: "Carlos Administrador",
-      email: "admin@micromercado.com",
-      role: "administrador",
-    },
-  },
-  "empleado@micromercado.com": {
-    password: "empleado123",
-    user: {
-      id: "2",
-      name: "María Empleada",
-      email: "empleado@micromercado.com",
-      role: "empleado",
-    },
-  },
-};
-
-const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
+const ROLE_PERMISSIONS: Record<string, string[]> = {
   administrador: ["inventory", "pos", "suppliers", "reports"],
   empleado: ["pos", "inventory"],
 };
@@ -52,12 +31,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
 
   const login = useCallback(async (email: string, password: string): Promise<boolean> => {
-    const mockUser = MOCK_USERS[email.toLowerCase()];
-    if (mockUser && mockUser.password === password) {
-      setUser(mockUser.user);
+    try {
+      const { data, error } = await supabase
+        .from('usuarios')
+        .select('*')
+        .eq('usuario', email) // Using 'usuario' column as email/username
+        .eq('clave', password)
+        .single();
+
+      if (error || !data) {
+        console.error("Login failed:", error);
+        return false;
+      }
+
+      // Map DB user to App User
+      const appUser: User = {
+        id: data.id,
+        name: data.nombre_completo,
+        email: data.usuario,
+        role: data.rol.toLowerCase() as UserRole // Normalize 'Administrador' -> 'administrador'
+      };
+
+      setUser(appUser);
       return true;
+    } catch (err) {
+      console.error("Unexpected error during login:", err);
+      return false;
     }
-    return false;
   }, []);
 
   const logout = useCallback(() => {

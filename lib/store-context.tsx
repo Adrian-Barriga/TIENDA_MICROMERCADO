@@ -1,6 +1,7 @@
 "use client";
 
-import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from "react";
+import { supabase } from "@/lib/supabase";
 
 export interface Product {
   id: string;
@@ -59,89 +60,228 @@ interface StoreContextType {
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
 
-// Initial mock data
-const INITIAL_PRODUCTS: Product[] = [
-  { id: "1", name: "Arroz Diana 500g", category: "Arroz", stock: 45, minStock: 10, unitPrice: 2500 },
-  { id: "2", name: "Arroz Roa 1kg", category: "Arroz", stock: 8, minStock: 10, unitPrice: 4200 },
-  { id: "3", name: "Azúcar Manuelita 1kg", category: "Azúcar", stock: 32, minStock: 15, unitPrice: 3800 },
-  { id: "4", name: "Azúcar Incauca 500g", category: "Azúcar", stock: 5, minStock: 12, unitPrice: 2100 },
-  { id: "5", name: "Fríjol Cargamanto 500g", category: "Granos", stock: 25, minStock: 8, unitPrice: 4500 },
-  { id: "6", name: "Lenteja Verde 500g", category: "Granos", stock: 18, minStock: 10, unitPrice: 3200 },
-  { id: "7", name: "Aceite Girasol 1L", category: "Aceites", stock: 3, minStock: 8, unitPrice: 8900 },
-  { id: "8", name: "Aceite Oliva 500ml", category: "Aceites", stock: 12, minStock: 5, unitPrice: 15500 },
-  { id: "9", name: "Sal Refisal 1kg", category: "Condimentos", stock: 40, minStock: 15, unitPrice: 1800 },
-  { id: "10", name: "Harina Pan 1kg", category: "Harinas", stock: 28, minStock: 12, unitPrice: 4100 },
-  { id: "11", name: "Pasta Doria Spaguetti 500g", category: "Pastas", stock: 35, minStock: 15, unitPrice: 2800 },
-  { id: "12", name: "Avena Quaker 400g", category: "Cereales", stock: 6, minStock: 10, unitPrice: 5200 },
-];
 
-const INITIAL_SUPPLIERS: Supplier[] = [
-  {
-    id: "1",
-    name: "Distribuidora El Granero",
-    phone: "+57 300 123 4567",
-    email: "ventas@elgranero.com",
-    address: "Calle 45 #12-34, Bogotá",
-    products: ["1", "2", "5", "6"],
-  },
-  {
-    id: "2",
-    name: "Azúcares del Valle",
-    phone: "+57 315 987 6543",
-    email: "contacto@azucaresdelvalle.com",
-    address: "Carrera 10 #56-78, Cali",
-    products: ["3", "4"],
-  },
-  {
-    id: "3",
-    name: "Aceites Premium S.A.",
-    phone: "+57 320 456 7890",
-    email: "pedidos@aceitespremium.com",
-    address: "Avenida 30 #89-12, Medellín",
-    products: ["7", "8"],
-  },
-];
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
-  const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
 
-  const addProduct = useCallback((product: Omit<Product, "id">) => {
-    const newProduct: Product = {
-      ...product,
-      id: Date.now().toString(),
+  // Fetch initial data
+  useEffect(() => {
+    const fetchData = async () => {
+      try {
+        // Fetch Suppliers
+        const { data: suppliersData, error: suppliersError } = await supabase
+          .from("proveedores")
+          .select("*");
+
+        if (suppliersError) throw suppliersError;
+
+        // Fetch Products with Supplier info if possible, though we have the ID
+        const { data: productsData, error: productsError } = await supabase
+          .from("productos")
+          .select("*, proveedores(categoria_productos)");
+
+        if (productsError) throw productsError;
+
+        // Map Products
+        const mappedProducts: Product[] = (productsData || []).map((p) => ({
+          id: p.id,
+          name: p.nombre,
+          category: p.proveedores?.categoria_productos || "General", // Fallback if join fails or empty
+          stock: p.stock_actual,
+          minStock: p.stock_minimo,
+          unitPrice: Number(p.precio_unitario),
+          supplierId: p.proveedor_id,
+        }));
+
+        setProducts(mappedProducts);
+
+        // Map Suppliers and populate 'products' array based on fetched products
+        const mappedSuppliers: Supplier[] = (suppliersData || []).map((s) => {
+          // Find products for this supplier
+          const supplierProducts = mappedProducts
+            .filter((p) => p.supplierId === s.id)
+            .map((p) => p.id);
+
+          return {
+            id: s.id,
+            name: s.nombre,
+            phone: s.telefono || "",
+            // Mapping limitations:
+            email: s.contacto_principal || "", // Using contacto_principal as email/contact
+            address: "", // Not present in DB schema
+            products: supplierProducts,
+          };
+        });
+
+        setSuppliers(mappedSuppliers);
+      } catch (error) {
+        console.error("Error fetching data:", error);
+      }
     };
-    setProducts((prev) => [...prev, newProduct]);
+
+    fetchData();
   }, []);
 
-  const updateProduct = useCallback((id: string, updates: Partial<Product>) => {
-    setProducts((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, ...updates } : p))
-    );
+  const addProduct = useCallback(async (product: Omit<Product, "id">) => {
+    try {
+      // Logic to determine supplier_id if implicit or selected. 
+      // The App 'Product' interface has supplierId (optional). 
+      // If missing, we might need a default or error.
+      // For now, assume it's provided or null.
+
+      const payload = {
+        nombre: product.name,
+        stock_actual: product.stock,
+        precio_unitario: product.unitPrice,
+        stock_minimo: product.minStock,
+        proveedor_id: product.supplierId,
+      };
+
+      const { data, error } = await supabase
+        .from("productos")
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      // Optimistically update or refetch. 
+      // Since we need the ID, using the returned data is best.
+      const newProduct: Product = {
+        ...product,
+        id: data.id,
+        // We might miss category if it depends on join, but we can reuse input category
+      };
+
+      setProducts((prev) => [...prev, newProduct]);
+
+      // Also update supplier product list locally
+      if (product.supplierId) {
+        setSuppliers((prev) => prev.map(s => {
+          if (s.id === product.supplierId) {
+            return { ...s, products: [...s.products, data.id] };
+          }
+          return s;
+        }));
+      }
+
+    } catch (error) {
+      console.error("Error adding product:", error);
+    }
   }, []);
 
-  const deleteProduct = useCallback((id: string) => {
-    setProducts((prev) => prev.filter((p) => p.id !== id));
+  const updateProduct = useCallback(async (id: string, updates: Partial<Product>) => {
+    try {
+      const payload: any = {};
+      if (updates.name !== undefined) payload.nombre = updates.name;
+      if (updates.stock !== undefined) payload.stock_actual = updates.stock;
+      if (updates.unitPrice !== undefined) payload.precio_unitario = updates.unitPrice;
+      if (updates.minStock !== undefined) payload.stock_minimo = updates.minStock;
+      // category/supplier updates are tricky if not provided in updates, skip for now if not present
+
+      const { error } = await supabase
+        .from("productos")
+        .update(payload)
+        .eq("id", id);
+
+      if (error) throw error;
+
+      setProducts((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, ...updates } : p))
+      );
+    } catch (error) {
+      console.error("Error updating product:", error);
+    }
   }, []);
 
-  const addSupplier = useCallback((supplier: Omit<Supplier, "id">) => {
-    const newSupplier: Supplier = {
-      ...supplier,
-      id: Date.now().toString(),
-    };
-    setSuppliers((prev) => [...prev, newSupplier]);
+  const deleteProduct = useCallback(async (id: string) => {
+    try {
+      const { error } = await supabase
+        .from("productos")
+        .delete()
+        .eq("id", id);
+
+      if (error) throw error;
+
+      setProducts((prev) => prev.filter((p) => p.id !== id));
+      // Update supplier lists
+      setSuppliers(prev => prev.map(s => ({
+        ...s,
+        products: s.products.filter(pid => pid !== id)
+      })));
+    } catch (error) {
+      console.error("Error deleting product:", error);
+    }
   }, []);
 
-  const updateSupplier = useCallback((id: string, updates: Partial<Supplier>) => {
-    setSuppliers((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, ...updates } : s))
-    );
+  const addSupplier = useCallback(async (supplier: Omit<Supplier, "id">) => {
+    try {
+      const payload = {
+        nombre: supplier.name,
+        telefono: supplier.phone,
+        contacto_principal: supplier.email, // Best effort mapping
+        categoria_productos: "General" // Default, as we don't have it in form
+      };
+
+      const { data, error } = await supabase
+        .from("proveedores")
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      const newSupplier: Supplier = {
+        ...supplier,
+        id: data.id,
+        products: []
+      };
+
+      setSuppliers((prev) => [...prev, newSupplier]);
+    } catch (error) {
+      console.error("Error adding supplier:", error);
+    }
   }, []);
 
-  const deleteSupplier = useCallback((id: string) => {
-    setSuppliers((prev) => prev.filter((s) => s.id !== id));
+  const updateSupplier = useCallback(async (id: string, updates: Partial<Supplier>) => {
+    try {
+      const payload: any = {};
+      if (updates.name !== undefined) payload.nombre = updates.name;
+      if (updates.phone !== undefined) payload.telefono = updates.phone;
+      if (updates.email !== undefined) payload.contacto_principal = updates.email;
+
+      const { error } = await supabase
+        .from("proveedores")
+        .update(payload)
+        .eq("id", id);
+
+      if (error) throw error;
+
+      setSuppliers((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, ...updates } : s))
+      );
+    } catch (error) {
+      console.error("Error updating supplier:", error);
+    }
+  }, []);
+
+  const deleteSupplier = useCallback(async (id: string) => {
+    try {
+      const { error } = await supabase
+        .from("proveedores")
+        .delete()
+        .eq("id", id);
+
+      if (error) throw error;
+
+      setSuppliers((prev) => prev.filter((s) => s.id !== id));
+    } catch (error) {
+      console.error("Error deleting supplier:", error);
+    }
   }, []);
 
   const addToCart = useCallback(
@@ -232,11 +372,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         employeeId,
       };
 
+      // In a real app, we would insert 'ventas' and 'detalle_ventas' here via Supabase transactions.
+      // For now, we update local state and let the UI reflect changes. 
+      // Ideally trigger a separate async process to save sale.
+
       // Update stock
       setProducts((prev) =>
         prev.map((product) => {
           const cartItem = cart.find((item) => item.product.id === product.id);
           if (cartItem) {
+            // Optimistic update
             return { ...product, stock: product.stock - cartItem.quantity };
           }
           return product;
@@ -266,6 +411,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     (supplierId: string) => {
       const supplier = suppliers.find((s) => s.id === supplierId);
       if (!supplier) return [];
+      // Use the derived product list from the supplier object if it's reliable, 
+      // or filter products list again. 
+      // Since we populate supplier.products, we can use it.
       return products.filter((p) => supplier.products.includes(p.id));
     },
     [suppliers, products]
